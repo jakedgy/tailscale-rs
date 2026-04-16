@@ -123,9 +123,7 @@ impl serde::Serialize for ResolverAddr<'_> {
             Self::Plaintext(addr) if addr.port() == 53 => {
                 addr.ip().to_string().serialize(serializer)
             }
-            Self::Plaintext(addr) => {
-                alloc::format!("{}:{}", addr.ip(), addr.port()).serialize(serializer)
-            }
+            Self::Plaintext(addr) => addr.to_string().serialize(serializer),
             Self::HttpWireguard(addr) | Self::Tls(addr) | Self::Https(addr) => {
                 addr.serialize(serializer)
             }
@@ -236,7 +234,7 @@ impl<'a, 'de: 'a> serde::Deserialize<'de> for Record<'a> {
         if !rec.ty.is_empty() {
             return Ok(Record::Other {
                 name: rec.name,
-                value: rec.name,
+                value: rec.value,
                 ty: rec.ty,
             });
         }
@@ -253,5 +251,60 @@ impl<'a, 'de: 'a> serde::Deserialize<'de> for Record<'a> {
                 },
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dns_record_preserves_unknown_record_values() {
+        let record = serde_json::from_str::<Record>(
+            r#"{"Name":"svc.tail.ts.net.","Type":"TXT","Value":"hello world"}"#,
+        )
+        .expect("could not parse DNS record");
+
+        match record {
+            Record::Other { name, ty, value } => {
+                assert_eq!(name, "svc.tail.ts.net.");
+                assert_eq!(ty, "TXT");
+                assert_eq!(value, "hello world");
+            }
+            other => panic!("unexpected record: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn dns_record_infers_ip_record_type_from_value() {
+        let record =
+            serde_json::from_str::<Record>(r#"{"Name":"svc.tail.ts.net.","Value":"100.64.0.1"}"#)
+                .expect("could not parse inferred A record");
+
+        match record {
+            Record::A { name, value } => {
+                assert_eq!(name, "svc.tail.ts.net.");
+                assert_eq!(value, Ipv4Addr::new(100, 64, 0, 1));
+            }
+            other => panic!("unexpected record: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn dns_resolver_addr_round_trips_ipv6_non_default_port() {
+        let expected = SocketAddr::new(
+            IpAddr::V6(Ipv6Addr::new(0x2620, 0x0111, 0x8007, 0, 0, 0, 0, 0x53)),
+            5353,
+        );
+        let resolver = ResolverAddr::Plaintext(expected);
+
+        let json = serde_json::to_string(&resolver).expect("could not serialize resolver");
+        let round_trip =
+            serde_json::from_str::<ResolverAddr>(&json).expect("could not deserialize resolver");
+
+        match round_trip {
+            ResolverAddr::Plaintext(addr) => assert_eq!(addr, expected),
+            other => panic!("unexpected resolver: {other:?}"),
+        }
     }
 }
